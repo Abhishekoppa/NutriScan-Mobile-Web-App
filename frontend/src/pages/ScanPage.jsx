@@ -287,6 +287,8 @@ export default function ScanPage() {
     setChatLoading(true);
 
     try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 45000);
       const res = await fetch(toApiUrl('/api/chat'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -296,14 +298,29 @@ export default function ScanPage() {
           scanContext: chatContextRef.current,
           profile: userProfile,
         }),
+        signal: controller.signal,
       });
-      if (!res.ok) throw new Error('Chat failed');
+      clearTimeout(timeout);
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || `Server error (${res.status})`);
+      }
       const data = await res.json();
       chatHistoryRef.current.push({ role: 'model', parts: [{ text: data.reply }] });
       setChatMessages(m => [...m, { role: 'bot', text: data.reply }]);
     } catch (err) {
       chatHistoryRef.current.pop();
-      setChatMessages(m => [...m, { role: 'bot', text: '⚠️ Sorry, I couldn\'t process that. The AI service may be busy — please try again in a moment.' }]);
+      const isTimeout = err.name === 'AbortError';
+      const isNetwork = err.message === 'Failed to fetch' || err.message?.includes('NetworkError');
+      let msg;
+      if (isTimeout) {
+        msg = '⏱️ The AI server is still waking up (free tier cold start). Please wait ~30 seconds and try again.';
+      } else if (isNetwork) {
+        msg = '🔌 Could not connect to the backend server. Make sure the backend is running on port 5000.';
+      } else {
+        msg = '⚠️ ' + (err.message || 'Sorry, I couldn\'t process that. Please try again in a moment.');
+      }
+      setChatMessages(m => [...m, { role: 'bot', text: msg }]);
     } finally {
       setChatLoading(false);
     }
@@ -541,9 +558,50 @@ export default function ScanPage() {
                     <button onClick={handleSaveToLog} className={`w-full h-16 rounded-full flex items-center justify-center active:scale-95 transition-all ${savedToLog ? 'bg-surface-container-highest/60 border border-outline-variant/30' : 'bg-gradient-to-r from-primary to-primary-container shadow-[0_15px_30px_rgba(63,255,139,0.2)]'}`}>
                       <span className={`font-headline font-bold tracking-tight text-lg ${savedToLog ? 'text-on-surface' : 'text-on-primary'}`}>{savedToLog ? 'View in Diary' : 'Save to Daily Log'}</span>
                     </button>
-                    <button onClick={() => sendChat("What are some healthier, more nutritious alternatives to this food? Please give me specific options that align with my diet goals.")} className="w-full h-14 mt-4 bg-surface-container-highest/40 border border-outline-variant/10 rounded-full flex items-center justify-center active:scale-95 transition-all outline-none">
-                      <span className="font-headline font-medium text-on-surface tracking-tight">Find Alternatives</span>
-                    </button>
+
+                    {/* Healthy Alternatives - Google Search Link */}
+                    <a 
+                      href={`https://www.google.com/search?q=healthy+alternatives+to+${encodeURIComponent(parsedData?.productName || 'this food')}+nutritious+options`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full h-14 mt-4 bg-surface-container-highest/40 border border-outline-variant/10 rounded-full flex items-center justify-center gap-2 active:scale-95 transition-all outline-none"
+                    >
+                      <span className="material-symbols-outlined text-secondary text-xl">search</span>
+                      <span className="font-headline font-medium text-on-surface tracking-tight">Find Healthier Alternatives</span>
+                      <span className="material-symbols-outlined text-on-surface-variant/40 text-sm">open_in_new</span>
+                    </a>
+                  </section>
+
+                  {/* ═══ Health & Nutrition Articles ═══ */}
+                  <section className="mb-8">
+                    <h3 className="text-sm font-headline font-bold mb-4 flex items-center gap-2">
+                      <span className="material-symbols-outlined text-primary text-lg">article</span> Learn More
+                    </h3>
+                    <div className="space-y-3">
+                      {[
+                        { title: 'How to Read Nutrition Labels', desc: 'FDA guide to understanding food labels', url: 'https://www.google.com/search?q=how+to+read+nutrition+labels+guide', icon: 'menu_book', color: '#3fff8b' },
+                        { title: `Is ${parsedData?.productName || 'this food'} healthy?`, desc: 'Expert analysis and health impact', url: `https://www.google.com/search?q=is+${encodeURIComponent(parsedData?.productName || 'this food')}+healthy+nutrition+facts`, icon: 'health_and_safety', color: '#00e3fd' },
+                        { title: 'Daily Nutrition Requirements', desc: 'Recommended daily intake for your age', url: 'https://www.google.com/search?q=daily+nutrition+requirements+recommended+dietary+allowance', icon: 'monitoring', color: '#ffb347' },
+                        { title: 'Hidden Sugars in Food', desc: 'How to spot hidden sugars in packaged food', url: 'https://www.google.com/search?q=hidden+sugars+in+packaged+food+health+risks', icon: 'warning', color: '#a68cff' },
+                      ].map((article, idx) => (
+                        <a
+                          key={idx}
+                          href={article.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="flex items-center gap-4 p-4 bg-surface-container-low rounded-xl group hover:bg-surface-container transition-colors"
+                        >
+                          <div className="w-10 h-10 rounded-lg flex items-center justify-center flex-shrink-0" style={{ backgroundColor: `${article.color}15` }}>
+                            <span className="material-symbols-outlined" style={{ color: article.color }}>{article.icon}</span>
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <p className="font-headline text-sm font-bold text-on-surface truncate">{article.title}</p>
+                            <p className="text-xs text-on-surface-variant truncate">{article.desc}</p>
+                          </div>
+                          <span className="material-symbols-outlined text-on-surface-variant/30 group-hover:text-primary transition-colors text-sm">open_in_new</span>
+                        </a>
+                      ))}
+                    </div>
                   </section>
 
                   {/* Ask AI Section */}

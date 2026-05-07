@@ -145,22 +145,22 @@ export default function DashboardPage() {
 
       {/* ═══════ HERO SECTION ═══════ */}
       <header ref={heroRef} className={`mb-6 relative z-10 ${reveal(heroVisible)}`}>
-        <div className="absolute -top-10 -left-10 w-40 h-40 bg-primary/10 rounded-full blur-[80px]"></div>
-        <div className="absolute -bottom-10 -right-10 w-40 h-40 bg-secondary/10 rounded-full blur-[80px]"></div>
-        <h1 className="text-5xl font-headline font-bold leading-none tracking-tighter mb-4 text-on-surface">
+        <div className="absolute -top-10 -left-10 w-40 h-40 bg-primary/10 rounded-full blur-[80px] pointer-events-none"></div>
+        <div className="absolute -bottom-10 -right-10 w-40 h-40 bg-secondary/10 rounded-full blur-[80px] pointer-events-none"></div>
+        <h1 className="text-5xl font-headline font-bold leading-none tracking-tighter mb-4 text-on-surface relative">
           Scan Your Food.<br/>
           <span className="text-transparent bg-clip-text bg-gradient-to-r from-primary to-secondary">Understand Health.</span>
         </h1>
-        <p className="text-on-surface-variant font-body text-lg leading-relaxed mb-6">
+        <p className="text-on-surface-variant font-body text-lg leading-relaxed mb-6 relative">
           Harness bioluminescent data insights to track your daily nutrition with surgical precision.
         </p>
 
-        <div className="flex gap-3">
+        <div className="flex gap-3 relative z-20">
           <Link to="/scan-choose" className="flex items-center gap-2 bg-gradient-to-r from-primary to-primary-container text-on-primary-container px-6 py-3 rounded-full font-headline font-bold uppercase tracking-[0.1em] text-xs shadow-[0_10px_30px_rgba(63,255,139,0.2)] hover:shadow-[0_10px_40px_rgba(63,255,139,0.35)] active:scale-95 transition-all">
             <span className="material-symbols-outlined text-[18px]">qr_code_scanner</span>
             Start Scanning
           </Link>
-          <Link to="/diary" className="flex items-center gap-2 bg-primary/10 border border-primary/40 px-6 py-3 rounded-full text-primary font-headline font-bold uppercase tracking-[0.1em] text-xs hover:bg-primary/20 active:scale-95 transition-all">
+          <Link to="/lab-scan" className="flex items-center gap-2 bg-primary/10 border border-primary/40 px-6 py-3 rounded-full text-primary font-headline font-bold uppercase tracking-[0.1em] text-xs hover:bg-primary/20 active:scale-95 transition-all">
             <span className="material-symbols-outlined animate-pulse text-[18px]">sensors</span>
             Live Tracker
           </Link>

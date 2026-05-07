@@ -23,6 +23,7 @@ function setGeminiKey(key) {
       const { GoogleGenerativeAI } = require('@google/generative-ai');
       const genAI = new GoogleGenerativeAI(newKey);
       generativeModel = genAI.getGenerativeModel({ model: process.env.GEMINI_TEXT_MODEL || 'gemini-2.5-flash-lite' });
+      console.log('RAG: Gemini model initialized successfully with key:', newKey.slice(0, 8) + '...');
     } catch (e) {
       console.warn('RAG: Could not init Gemini model', e.message);
     }
@@ -148,6 +149,12 @@ async function chatRAG(message, history, scanContext, profile) {
   const currentKey = (process.env.GEMINI_API_KEY || geminiKey || '').trim();
   setGeminiKey(currentKey);
   if (!geminiKey) throw new Error('GEMINI_API_KEY not set');
+  if (!generativeModel) {
+    // Force re-init if model wasn't created
+    geminiKey = null;
+    setGeminiKey(currentKey);
+    if (!generativeModel) throw new Error('Could not initialize Gemini model');
+  }
 
   // RAG retrieval is optional — don't let it crash the chat
   let retrieved = [];
@@ -161,8 +168,24 @@ async function chatRAG(message, history, scanContext, profile) {
 
   const h = (history || []).slice(-12);
   h.push({ role: 'user', parts: [{ text: message }] });
-  const reply = await generateWithGemini(h, systemPrompt);
-  return reply;
+
+  try {
+    const reply = await generateWithGemini(h, systemPrompt);
+    return reply;
+  } catch (chatErr) {
+    console.error('RAG chat generation failed:', chatErr.message);
+    // Fallback: try a simple single prompt without chat history
+    try {
+      console.log('RAG: Trying simple generation fallback...');
+      const fallbackPrompt = `${systemPrompt}\n\nUser question: ${message}`;
+      const result = await generativeModel.generateContent(fallbackPrompt);
+      const text = result?.response?.text?.() || '';
+      if (text.trim()) return text.trim();
+    } catch (fallbackErr) {
+      console.error('RAG fallback also failed:', fallbackErr.message);
+    }
+    throw chatErr;
+  }
 }
 
 function addChunks(texts, embeddings) {

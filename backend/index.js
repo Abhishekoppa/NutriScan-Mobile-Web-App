@@ -232,6 +232,63 @@ Make sure the JSON is valid and all macro numbers are realistic estimates.`;
   }
 });
 
+// Combined OCR + Analyze in a single call (used by Lab Scanner for speed)
+app.post('/api/quick-scan', async (req, res) => {
+  try {
+    const { imageBase64, mimeType, profile } = req.body || {};
+    const normalizedImageBase64 = normalizeBase64Image(imageBase64);
+
+    if (!normalizedImageBase64) {
+      return res.status(400).json({ error: 'Missing or invalid imageBase64' });
+    }
+
+    console.log(`Quick-scan: Processing image (${Math.round(normalizedImageBase64.length / 1024)}KB)`);
+
+    // Step 1: OCR
+    const ocrPrompt = 'You are a food and label analyzer. Look at this image carefully. If it is a picture of a nutrition label or ingredient list, extract all the text exactly. If it is a picture of an actual meal or food item without much text, describe exactly what kind of food it is in detail so its macronutrients can be estimated. Return ONLY the text or description.';
+
+    let text = '';
+    try {
+      text = await geminiVision({ model: GEMINI_VISION_MODEL, prompt: ocrPrompt, imageBase64: normalizedImageBase64, mimeType });
+    } catch (visionErr) {
+      if (GEMINI_VISION_MODEL !== GEMINI_TEXT_MODEL) {
+        text = await geminiVision({ model: GEMINI_TEXT_MODEL, prompt: ocrPrompt, imageBase64: normalizedImageBase64, mimeType });
+      } else {
+        throw visionErr;
+      }
+    }
+
+    if (!text) {
+      return res.status(500).json({ error: 'Could not read image content' });
+    }
+
+    // Step 2: Analyze immediately (no round-trip back to frontend)
+    const p = profileToString(profile);
+    const analyzePrompt = `You are an expert nutritionist. User profile: ${p}
+Analyze the following food/label text. Be concise and fast.
+
+CRITICAL: Output ONLY a JSON block wrapped in <JSON_DATA>...</JSON_DATA> tags with these keys:
+- "productName" (string, specific name)
+- "macros" (object: { "calories": number, "protein": number, "carbs": number, "fat": number, "fiber": number })
+- "alerts" (array of { "type": "error"|"warning"|"success", "text": string })
+- "ratingLabel" (string: "GOOD", "MODERATE", or "POOR")
+- "rating" (integer 1-10)
+
+All macro numbers must be realistic estimates, never zero unless truly zero.
+
+Text to analyze:
+${text}`;
+
+    const analysis = await geminiText({ model: GEMINI_TEXT_MODEL, prompt: analyzePrompt });
+
+    console.log(`Quick-scan: Success, OCR=${text.length} chars, analysis=${(analysis || '').length} chars`);
+    res.json({ text, analysis });
+  } catch (err) {
+    console.error('POST /api/quick-scan error:', err.message);
+    res.status(500).json({ error: err.message || 'Quick scan failed' });
+  }
+});
+
 app.post('/api/chat', async (req, res) => {
   try {
     const { message, history = [], scanContext = {}, profile } = req.body || {};
@@ -239,13 +296,27 @@ app.post('/api/chat', async (req, res) => {
       return res.status(400).json({ error: 'Missing or invalid message' });
     }
 
+    console.log(`Chat: Received message "${message.slice(0, 60)}..." with ${(history || []).length} history items`);
+
     const reply = await withRetry(async () => {
       return await rag.chatRAG(message.trim(), history, scanContext, profileToString(profile));
     });
-    res.json({ reply: reply || "I couldn't generate a reply." });
+
+    if (!reply) {
+      console.warn('Chat: Empty reply from chatRAG');
+      return res.json({ reply: "I'm having trouble generating a response right now. Please try asking your question again." });
+    }
+
+    console.log(`Chat: Success, reply length = ${reply.length} chars`);
+    res.json({ reply });
   } catch (err) {
-    console.error('POST /api/chat error:', err);
-    res.status(500).json({ error: err.message || 'Chat failed' });
+    console.error('POST /api/chat error:', err.message || err);
+    // Send a helpful error instead of a generic failure
+    const isApiError = (err.message || '').includes('API') || (err.message || '').includes('key');
+    const userMessage = isApiError
+      ? 'The AI service is temporarily unavailable. Please try again in a moment.'
+      : err.message || 'Chat service encountered an error';
+    res.status(500).json({ error: userMessage });
   }
 });
 

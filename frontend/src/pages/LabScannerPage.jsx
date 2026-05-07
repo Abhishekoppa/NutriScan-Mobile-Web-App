@@ -60,6 +60,7 @@ export default function LabScannerPage() {
 
   const [cameraReady, setCameraReady] = useState(false);
   const [cameraError, setCameraError] = useState('');
+  const [cameraLoading, setCameraLoading] = useState(true);
   const [phase, setPhase] = useState('init'); // init | scanning | processing | result | error
   const [scanLine, setScanLine] = useState(0);
   const [result, setResult] = useState(null);
@@ -74,28 +75,96 @@ export default function LabScannerPage() {
   /* ── Camera ── */
   useEffect(() => {
     let mounted = true;
+    setCameraLoading(true);
+
+    // Timeout: if camera never becomes ready within 10s, show a helpful error
+    const cameraTimeout = setTimeout(() => {
+      if (mounted && !cameraReady && !cameraError) {
+        setCameraLoading(false);
+        setCameraError('Camera is taking too long to start. Please check permissions and try again.');
+      }
+    }, 10000);
+
     (async () => {
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false,
-        });
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          if (mounted) {
+            setCameraLoading(false);
+            setCameraError('Camera not supported. Please use HTTPS or try a different browser.');
+          }
+          return;
+        }
+
+        // Quick check: does this device even have a camera?
+        try {
+          const devices = await navigator.mediaDevices.enumerateDevices();
+          const hasCamera = devices.some(d => d.kind === 'videoinput');
+          if (!hasCamera) {
+            if (mounted) {
+              setCameraLoading(false);
+              setCameraError('No camera found on this device. Use Photo Scan instead.');
+            }
+            return;
+          }
+        } catch (_) { /* enumerateDevices not supported, continue anyway */ }
+
+        // Try rear camera first, then fall back to any camera
+        let stream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false,
+          });
+        } catch (envErr) {
+          // Fallback: try front camera (useful on laptops)
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false,
+          });
+        }
+
         if (!mounted) { stream.getTracks().forEach(t => t.stop()); return; }
         streamRef.current = stream;
-        if (videoRef.current) { videoRef.current.srcObject = stream; videoRef.current.play(); setCameraReady(true); }
-      } catch { if (mounted) setCameraError('Camera access denied.'); }
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          // Use multiple events for broader mobile compatibility
+          const markReady = () => {
+            if (mounted && !cameraReady) {
+              setCameraReady(true);
+              setCameraLoading(false);
+            }
+          };
+          videoRef.current.onloadeddata = markReady;
+          videoRef.current.onplaying = markReady;
+          videoRef.current.oncanplay = markReady;
+          videoRef.current.play().catch(() => {});
+        }
+      } catch (err) {
+        if (mounted) {
+          setCameraLoading(false);
+          const msg = err.name === 'NotAllowedError' ? 'Camera permission denied. Please allow camera access.' 
+            : err.name === 'NotFoundError' ? 'No camera found on this device. Use Photo Scan instead.'
+            : err.name === 'NotReadableError' ? 'Camera is in use by another app.'
+            : err.name === 'OverconstrainedError' ? 'Camera does not support required settings. Trying Photo Scan may work better.'
+            : 'Camera access failed: ' + (err.message || 'Unknown error');
+          setCameraError(msg);
+        }
+      }
     })();
-    return () => { mounted = false; streamRef.current?.getTracks().forEach(t => t.stop()); };
+    return () => { mounted = false; clearTimeout(cameraTimeout); streamRef.current?.getTracks().forEach(t => t.stop()); };
   }, []);
 
-  /* ── Keep capture ref current ── */
-  useEffect(() => { doCaptureRef.current = doCapture; }, [doCapture]);
+  /* ── Keep capture ref current (placed after doCapture definition via hoisting) ── */
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { doCaptureRef.current = doCapture; });
 
-  /* ── Auto-scan once camera is ready ── */
+  /* ── Auto-scan as soon as camera is ready ── */
   useEffect(() => {
     if (cameraReady && !hasAutoScanned.current && phase === 'init') {
       hasAutoScanned.current = true;
-      // Small delay for camera to stabilize
-      setTimeout(() => { if (doCaptureRef.current) doCaptureRef.current(); }, 800);
+      // Small delay to let the user see the camera feed briefly
+      const t = setTimeout(() => {
+        if (doCaptureRef.current) doCaptureRef.current();
+      }, 600);
+      return () => clearTimeout(t);
     }
   }, [cameraReady, phase]);
 
@@ -110,18 +179,28 @@ export default function LabScannerPage() {
   const doCapture = useCallback(async () => {
     if (!videoRef.current || !canvasRef.current) return;
 
+    const video = videoRef.current;
+    // Guard against zero-dimension video (camera not ready yet)
+    if (!video.videoWidth || !video.videoHeight) {
+      setErrorMsg('Camera not ready yet. Please wait a moment and try again.');
+      setPhase('error');
+      return;
+    }
+
     setPhase('scanning');
     setResult(null);
     setErrorMsg('');
-    await new Promise(r => setTimeout(r, 1500));
+    // Brief scan animation (reduced from 1500ms for speed)
+    await new Promise(r => setTimeout(r, 400));
 
-    const video = videoRef.current;
     const canvas = canvasRef.current;
-    canvas.width = Math.min(video.videoWidth, 1200);
+    // Use smaller resolution for faster upload (800px vs 1200px)
+    canvas.width = Math.min(video.videoWidth, 800);
     canvas.height = Math.round(canvas.width * (video.videoHeight / video.videoWidth));
     canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
 
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+    // Lower quality for faster upload
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.6);
     const base64 = dataUrl.split(',')[1];
 
     const thumbC = document.createElement('canvas');
@@ -132,32 +211,36 @@ export default function LabScannerPage() {
     setPhase('processing');
 
     try {
-      const ocrRes = await fetch(toApiUrl('/api/ocr'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ imageBase64: base64, mimeType: 'image/jpeg' }) });
-      if (!ocrRes.ok) throw new Error('Image analysis failed');
-      const { text } = await ocrRes.json();
-      if (!text) throw new Error('No content detected');
-
-      const anaRes = await fetch(toApiUrl('/api/analyze'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, profile: userProfile }) });
-      if (!anaRes.ok) throw new Error('Analysis failed');
-      const { analysis } = await anaRes.json();
+      // Single API call: OCR + Analysis combined for speed
+      const scanRes = await fetch(toApiUrl('/api/quick-scan'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imageBase64: base64, mimeType: 'image/jpeg', profile: userProfile })
+      });
+      if (!scanRes.ok) {
+        const errData = await scanRes.json().catch(() => ({}));
+        throw new Error(errData.error || 'Scan failed');
+      }
+      const { analysis } = await scanRes.json();
       if (!analysis) throw new Error('Empty analysis');
 
-      const rating = parseRatingFromAnalysis(analysis) || 5;
-      const cleaned = stripRatingLine(analysis);
-      let data = { productName: 'Unknown Item', macros: { calories: 0, protein: 0, carbs: 0, fat: 0, fiber: 0 }, alerts: [] };
-      const jsonData = extractJSON(cleaned);
+      // Parse the quick-scan JSON response
+      let data = { productName: 'Unknown Item', macros: { calories: 0, protein: 0, carbs: 0, fat: 0, fiber: 0 }, alerts: [], rating: 5, ratingLabel: 'MODERATE' };
+      const jsonData = extractJSON(analysis);
       if (jsonData) data = { ...data, ...jsonData };
 
+      // Fallback: parse macros from text if JSON had zeros
       if (!(data.macros.calories > 0 || data.macros.protein > 0)) {
         const fb = parseMacrosFromText(analysis);
         data.macros = { calories: fb.calories || data.macros.calories, protein: fb.protein || data.macros.protein, carbs: fb.carbs || data.macros.carbs, fat: fb.fat || data.macros.fat, fiber: fb.fiber || data.macros.fiber };
       }
 
-      let ratingLabel = 'MODERATE', ratingColor = '#ffb347';
-      if (rating >= 7) { ratingLabel = 'GOOD'; ratingColor = '#3fff8b'; }
-      else if (rating <= 3) { ratingLabel = 'POOR'; ratingColor = '#ff6b6b'; }
+      const rating = data.rating || parseRatingFromAnalysis(analysis) || 5;
+      let ratingLabel = data.ratingLabel || 'MODERATE', ratingColor = '#ffb347';
+      if (rating >= 7 || ratingLabel === 'GOOD') { ratingLabel = 'GOOD'; ratingColor = '#3fff8b'; }
+      else if (rating <= 3 || ratingLabel === 'POOR') { ratingLabel = 'POOR'; ratingColor = '#ff6b6b'; }
 
-      await saveScan(userProfile, cleaned, data.productName, data.macros, thumbnail);
+      await saveScan(userProfile, analysis, data.productName, data.macros, thumbnail);
       await addDiaryEntry({ dayKey: dayKeyFromDate(new Date()), mealType: 'snack', name: data.productName, calories: data.macros.calories || 0, protein: data.macros.protein || 0, carbs: data.macros.carbs || 0, fat: data.macros.fat || 0, source: 'lab-scan' });
 
       setResult({ productName: data.productName, rating, ratingLabel, ratingColor, macros: data.macros });
@@ -210,15 +293,44 @@ export default function LabScannerPage() {
       {/* ═══ CAMERA ═══ */}
       <div className="absolute inset-0">
         {cameraError ? (
-          <div className="absolute inset-0 flex items-center justify-center bg-slate-900 p-8">
-            <div className="text-center">
+          <div className="absolute inset-0 flex items-center justify-center bg-slate-900 z-[60] p-8">
+            <div className="text-center max-w-sm">
               <span className="material-symbols-outlined text-5xl text-red-400 mb-4 block">videocam_off</span>
-              <p className="text-white/70 text-sm mb-4">{cameraError}</p>
-              <button onClick={() => navigate('/scan')} className="px-6 py-2.5 bg-primary/20 text-primary rounded-full text-sm font-bold active:scale-95 transition-transform">Use Photo Scan</button>
+              <p className="text-white/70 text-sm mb-6">{cameraError}</p>
+              <div className="flex flex-col gap-3">
+                <button
+                  onClick={() => window.location.reload()}
+                  className="w-full px-6 py-3.5 bg-white/10 text-white/80 rounded-full text-sm font-bold cursor-pointer active:scale-95 transition-transform relative z-[70] hover:bg-white/20"
+                >
+                  Retry Camera
+                </button>
+                <button
+                  onClick={() => navigate('/scan')}
+                  className="w-full px-6 py-3.5 bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 rounded-full text-sm font-bold cursor-pointer active:scale-95 transition-transform relative z-[70] hover:bg-emerald-500/30"
+                >
+                  Use Photo Scan Instead
+                </button>
+                <button
+                  onClick={() => navigate('/')}
+                  className="w-full px-6 py-3 text-white/40 text-xs cursor-pointer active:scale-95 transition-transform relative z-[70] hover:text-white/60"
+                >
+                  ← Back to Home
+                </button>
+              </div>
             </div>
           </div>
         ) : (
-          <video ref={videoRef} className="absolute inset-0 w-full h-full object-cover" playsInline muted autoPlay />
+          <>
+            <video ref={videoRef} className="absolute inset-0 w-full h-full object-cover" playsInline muted autoPlay />
+            {/* Loading overlay while camera initializes */}
+            {cameraLoading && (
+              <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-900/90 z-20">
+                <div className="w-16 h-16 rounded-full border-[3px] border-slate-700 border-t-cyan-400 animate-spin mb-6"></div>
+                <p className="font-mono text-[10px] uppercase tracking-[4px] text-cyan-400 animate-pulse">Initializing Camera...</p>
+                <p className="text-white/30 text-[9px] mt-3">Please allow camera permission if prompted</p>
+              </div>
+            )}
+          </>
         )}
         <canvas ref={canvasRef} className="hidden" />
       </div>
@@ -244,10 +356,20 @@ export default function LabScannerPage() {
 
           {/* Status text */}
           <div className="absolute left-0 right-0 flex justify-center" style={{ top: '13%' }}>
-            <span className="font-mono text-[9px] uppercase tracking-[4px]" style={{ color: phase === 'result' ? '#3fff8b' : phase === 'error' ? '#ff6b6b' : '#00e3fd', animation: phase === 'processing' ? 'processingPulse 1.5s infinite' : 'none' }}>
-              {phase === 'init' ? '● Initializing...' : phase === 'scanning' ? '◎ Scanning...' : phase === 'processing' ? '◈ Processing...' : phase === 'result' ? '✓ Analysis Complete' : phase === 'error' ? '✕ ' + errorMsg : ''}
+            <span className="font-mono text-[9px] uppercase tracking-[4px]" style={{ color: phase === 'result' ? '#3fff8b' : phase === 'error' ? '#ff6b6b' : '#00e3fd', animation: phase === 'processing' ? 'processingPulse 1.5s infinite' : phase === 'init' ? 'processingPulse 1.5s infinite' : 'none' }}>
+              {phase === 'init' ? '◎ Auto-scanning...' : phase === 'scanning' ? '◎ Capturing...' : phase === 'processing' ? '◈ Analyzing with AI...' : phase === 'result' ? '✓ Analysis Complete' : phase === 'error' ? '✕ ' + errorMsg : ''}
             </span>
           </div>
+
+          {/* ═══ TAP TO SCAN button (shown as small fallback during init, or not auto-scanning) ═══ */}
+          {phase === 'init' && (
+            <div className="absolute left-0 right-0 flex flex-col items-center" style={{ bottom: '10%', animation: 'fadeSlideUp 0.5s ease-out' }}>
+              <button onClick={() => { hasAutoScanned.current = true; doCapture(); }} className="h-16 w-16 rounded-full flex items-center justify-center active:scale-90 transition-transform" style={{ background: 'radial-gradient(circle, rgba(0,227,253,0.3) 0%, rgba(0,227,253,0.1) 60%, transparent 70%)', border: '2px solid rgba(0,227,253,0.4)', boxShadow: '0 0 20px rgba(0,227,253,0.15)' }}>
+                <span className="material-symbols-outlined text-2xl" style={{ color: '#00e3fd' }}>photo_camera</span>
+              </button>
+              <span className="font-mono text-[8px] text-white/30 uppercase tracking-widest mt-2">or tap to scan now</span>
+            </div>
+          )}
 
           {/* ═══ RESULT OVERLAY ═══ */}
           {result && phase === 'result' && (
